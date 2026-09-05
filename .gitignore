@@ -13,3 +13,9 @@ tmp/
 *.db
 *.db-*
 .DS_Store
+
+# Local diagnostics and runtime evidence
+*.tsbuildinfo
+evidence/
+playwright-report/
+test-results/

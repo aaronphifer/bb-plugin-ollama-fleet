@@ -1,41 +1,108 @@
-# bb-plugin-ollama-fleet
+# Ollama Fleet
 
-A BB plugin that discovers Ollama servers, classifies their models, and chooses
-an available model for a task with deterministic routing rules.
+Local inference routing and observability for BB. Connect multiple Ollama
+servers, discover models, check health, and route a generation job to an
+appropriate model/server with bounded fallback.
 
-- endpoint management and health/latency checks through Ollama's `/api/tags`
-- best-effort running-model, VRAM, and context visibility through `/api/ps`
-- real `/api/chat` smoke tests with latency and tokens-per-second metrics
-- model metadata, including local/cloud classification and capability tags
-- deterministic recommendations with context and currently-loaded constraints
-- bounded endpoint-health and generation benchmark history
-- reliability-aware scoring, automatic model cooldowns, and ordered fallbacks
-- optional per-model location, tag, and routing-priority overrides
-- authoritative Ollama Cloud catalog sync into BB's Pi-backed model picker
-- a sidebar dashboard, CLI commands, RPC methods, and native bb agent tools
-
-The dashboard refreshes health every 60 seconds while open. Failure of the
-optional `/api/ps` request is reported separately and never marks an otherwise
-healthy `/api/tags` endpoint offline.
-
-Try it after adding an endpoint:
-
+```text
+Ollama A ─┐
+Ollama B ─┼─> Ollama Fleet ─> route / fallback
+Ollama C ─┘          └──────> optional Agent Board observability
 ```
+
+## Why Fleet
+
+Several Ollama machines mean several model inventories, manual model choices,
+and endpoints that may go offline. Fleet brings discovery, selection, fallback,
+and local delegation visibility into BB. It is an Ollama-specific tool, not an
+orchestration framework. Recommendations use deterministic model-name heuristics,
+health, configured preferences, and available metadata; they are not quality guarantees.
+
+## Features
+
+- Multiple endpoints, health probes, model inventory and optional running/VRAM metadata.
+- Metadata checks and small generation tests with latency/throughput benchmarks.
+- Recommendations, reliability preferences, model overrides and bounded fallback.
+- Bounded health and generation history.
+- Safe job lifecycle, actual selected model/server, and BB origin linkage where available.
+- Sidebar dashboard, CLI, agent tools and public RPC.
+- Optional Agent Board integration; Fleet does not depend on Agent Board.
+
+## Installation
+
+First public beta: **0.6.0**. Public repository URL is pending; no remote install
+command is advertised until the release repository is chosen.
+
+From a local checkout:
+
+```sh
+npm ci
+bb plugin build
+bb plugin install .
+```
+
+See [compatibility and release evidence](RELEASE_AUDIT.md). Declared floors are
+BB >=0.40 and SDK >=0.4.21; development SDK is locked at 0.4.34. These floors
+are not a claim that all supported versions have been live-tested.
+
+## Configuration
+
+Add an endpoint from the sidebar or CLI, using a friendly public display name:
+
+```sh
+bb ollama-fleet add "Example workstation" http://192.168.1.100:11434
 bb ollama-fleet status
 bb ollama-fleet models
-bb ollama-fleet recommend coding
-bb ollama-fleet recommend security --local-only
-bb ollama-fleet recommend coding --min-context 32768 --prefer-running
-bb ollama-fleet test <endpoint-id> qwen3-coder:30b --generate
-bb ollama-fleet history
-bb ollama-fleet route coding "Fix this TypeScript error" --local-only
-bb ollama-fleet bb-models sync
+bb ollama-fleet recommend coding --local-only
+bb ollama-fleet route general "Reply with READY" --local-only --max-attempts 1
 ```
 
-Fleet tags chat models with `coding`, `reasoning`, `security`, and/or `general`
-using simple name-based rules. Model names ending in forms such as `-cloud` or
-`:cloud` are classified as cloud-backed; other models are local by default.
-Embedding and image models are left out of routing unless overridden.
+Use endpoints you trust. URL-embedded credentials are rejected. Do not put
+secrets into names or job labels. `--local-only` excludes models classified as
+cloud-backed; classification is name-based and can be overridden, so operators
+must configure it honestly. `/api/ps` failure does not mark a healthy `/api/tags`
+endpoint offline. The open dashboard refreshes health every 60 seconds.
+
+## Agent Tools / RPC
+
+| Agent tool | Purpose |
+| --- | --- |
+| `ollama_fleet_status` | Endpoint health |
+| `ollama_fleet_models` | Model inventory |
+| `ollama_fleet_test` | Metadata or small generation test |
+| `ollama_fleet_recommend` | Select candidates |
+| `ollama_fleet_history` | Health and benchmark history |
+| `ollama_fleet_route` | Generate with bounded fallback |
+
+Public RPC methods are `fleet_list` (null input), `fleet_add` (`name`, `baseUrl`),
+`fleet_remove` (`id`), `fleet_probe` (`id`), `fleet_probe_all` (null input),
+`fleet_test_model` (`id`, `model`, optional `generate`, `prompt`),
+`fleet_recommend`, `fleet_history` (optional `endpointId`), `fleet_route`, and
+`fleet_observability_snapshot`. The latter's bounded schema is described below;
+`server.ts` exports the authoritative RPC contract.
+
+## Agent Board Integration
+
+Agent Board >=0.6.0 is an optional companion dashboard. It uses only the public
+snapshot. Agent-tool calls can link jobs to their BB thread/project; direct
+CLI/RPC routes have null origin and appear as standalone jobs. Fleet remains
+independently installable and usable.
+
+## Privacy / Security
+
+Inference and endpoint probes target configured Ollama endpoints. The separate,
+explicit `bb-models sync` command contacts Ollama Cloud and modifies Pi files as
+documented below. Configured Ollama servers may themselves proxy cloud inference.
+HTTP redirect handling follows fetch defaults; the endpoint boundary is not a
+network sandbox. Choose trustworthy endpoints and network access controls.
+
+The public job registry excludes raw prompts, responses, reasoning, credentials,
+and endpoint URLs. It keeps bounded metadata only. Observability failures do not
+control generation. Friendly endpoint/model names and caller labels may be
+visible to authorized BB users; redaction cannot make arbitrary text safe.
+Route results still return the prompt/answer to their caller. Health/test history
+is separate from the public job registry. Plugins run with BB's trust.
+See [SECURITY.md](SECURITY.md) for reporting readiness.
 
 ## Testing and routing constraints
 
@@ -123,113 +190,6 @@ while preserving every other provider and credential:
 bb ollama-fleet bb-models remove
 ```
 
-## UI components
-
-`components/ui/` is vendored source you own (the shadcn model): edit the
-files freely — they never update out from under you. Add more from the BB
-component registry (the full shadcn set, version-matched to your BB install
-via the pinned ref in `components.json`):
-
-```
-npx shadcn add @bb/select @bb/table
-```
-
-Run `npm install` once before `bb plugin build` — the vendored components'
-npm deps bundle into your dist. React, and BB-shimmed packages like the
-radix portal primitives and `sonner` (`import { toast } from "sonner"`
-reaches BB's own toaster), are provided by the BB app at runtime and never
-bundled. Every shimmed package is declared in `devDependencies` at the
-host's version so those imports typecheck; keep them there (never in
-`dependencies`, which would bundle a second copy), and `bb plugin types`
-repins them alongside the SDK. Ship `dist/` (npm tarball or committed for
-git installs) so people installing your plugin never need npm.
-
-## Manifest
-
-`package.json` is the plugin manifest. Notable fields:
-
-- `bb.server` — backend entry (required).
-- `bb.app` — frontend entry. Delete it, `app.tsx`, `components/`,
-  `hooks/`, and `lib/` for a headless plugin.
-- `bb.skills` — skill roots; omitted here, so BB reads `skills/`. Each
-  directory with a `SKILL.md` is one skill, named after the directory.
-- `bb.name` and `bb.description` — required human-facing identity.
-- `bb.branding` — required; declare `icon` as a BB icon name or a
-  plugin-relative compact SVG, or declare `logo.light` (with optional
-  `logo.dark`). Logo assets must be relative `.svg`, `.png`, or
-  `.webp` files.
-- `engines.bb` — supported bb app version range.
-- `engines.bbPluginSdk` — the lowest plugin SDK you need (scaffold:
-  `>=0.4.21`). BB reads this as a floor, not a ceiling: a later
-  SDK in the same major still loads your plugin.
-- `dependencies` — every package your source imports that BB does not provide.
-  `bb plugin build` inlines them into `dist/`, and git installs resolve this
-  list alone, so a build-required package here rather than in
-  `devDependencies` is what keeps your plugin installable. `devDependencies`
-  is for types and tooling only (BB shims React, the portal primitives, and
-  `@get-bb/plugin-sdk` at runtime — never bundle them).
-
-Run `bb plugin build` before publishing git/npm installs. It writes
-`dist/server.js` + `server.meta.json` and `app.js` / `app.css` /
-`app.meta.json`. Each `*.meta.json` stamps SDK major/version,
-`artifactFormatVersion`, `pluginId`, `pluginVersion`, and
-`builtWith` so managed installs can verify the artifacts.
-
-## Install
-
-From this directory (`bb plugin new` already ran the install; a fresh clone
-needs it):
-
-```
-npm install
-bb plugin install .
-```
-
-After editing sources, reload:
-
-```
-bb plugin reload ollama-fleet
-```
-
-Or let `bb plugin dev` rebuild and reload on every save.
-
-## Configure
-
-```
-bb plugin config ollama-fleet
-bb plugin reload ollama-fleet
-```
-
-## Types & API reference
-
-The plugin API ships as the npm package `@get-bb/plugin-sdk`, pinned to an
-exact version in `devDependencies` (`0.4.21` — the SDK of the BB
-that scaffolded this plugin). After `npm install`, the full surface is on disk
-at:
-
-```
-node_modules/@get-bb/plugin-sdk/bundled-types/bb-plugin-sdk.d.ts      # backend
-node_modules/@get-bb/plugin-sdk/bundled-types/bb-plugin-sdk-app.d.ts  # frontend
-```
-
-Your editor and `tsc` resolve `@get-bb/plugin-sdk` there through ordinary node
-resolution — no path mapping. These are readable declarations: open them for an
-exact signature.
-
-The SDK surface grows with every BB release, so the pin has to track the BB you
-actually run:
-
-```
-bb plugin types          # sync this plugin's SDK surface to the running BB
-bb plugin types --check  # CI: fail when it does not match
-```
-
-Ask BB to write plugins for you: the `bb-plugin-authoring` skill documents
-the whole surface with examples.
-
-Confused by the API, or need something the types don't explain? Clone the BB
-repo and read the source: <https://github.com/get-bb/bb>.
-
 ## Job observability (0.6.0)
 
 Public RPC `fleet_observability_snapshot({ limit?: number, activeOnly?: boolean,
@@ -271,3 +231,37 @@ display metadata; callers must not intentionally put private content in them.
 
 Run `npm test`, `npm run typecheck`, and `bb plugin build`. Tests include the
 public SDK dependency scan and actual registered RPC/agent-tool lifecycle paths.
+
+## Bounds
+
+Health history: 500 events. Model-test history: 200 events. Routes default to
+three attempts, maximum five. Public snapshot: maximum 20 rows. Persisted job
+registry: 100 terminal plus 20 active jobs and a 240 KB ceiling; active in-memory
+calls may exceed the persisted window. Consumers must handle truncation.
+
+## Known Limitations
+
+- No queue, token stream, per-attempt history API, or raw result preview.
+- Current BB tool context does not provide a tool-call ID.
+- Origin exists only where trusted agent-tool context supplies it.
+- Cancellation aborts HTTP and further fallback; it does not prove remote compute stopped.
+- Cloud catalog/Pi synchronization is explicit and filesystem-coupled; it is not generic provider routing.
+
+## Development
+
+```sh
+npm ci
+npm test
+npm run typecheck
+bb plugin build
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), and
+[release evidence](RELEASE_AUDIT.md). Git installs build from source using BB’s managed installer, so `dist/` is
+intentionally ignored. npm publication would need reviewed prebuilt artifacts,
+metadata and third-party notices; no npm release is prepared in this phase.
+
+## License
+
+[MIT](LICENSE), Copyright (c) 2026 Aaron Phifer. Third-party code retains its
+own [notices and licenses](THIRD_PARTY_NOTICES.md).

@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Ollama Fleet",
-    "description": "Discover, monitor, and expose Ollama inference servers to BB agents.",
+    "description": "Local inference routing and observability for BB.",
     "branding": {
       "icon": "ListTodo"
     },
@@ -56,5 +56,14 @@
   },
   "allowScripts": {
     "better-sqlite3": true
-  }
+  },
+  "license": "MIT",
+  "description": "Local inference routing and observability for BB.",
+  "keywords": [
+    "bb-plugin",
+    "observability",
+    "ollama",
+    "local-inference",
+    "routing"
+  ]
 }
