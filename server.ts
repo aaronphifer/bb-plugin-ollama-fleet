@@ -4,6 +4,8 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { taskTypeSchema, type TaskType } from "./lib/task-type";
+import { JobRegistry, JOBS_KEY, JOBS_CHANGED, snapshotInputSchema, snapshotSchema, type Job } from "./lib/observability";
 
 export const endpointSchema = z.object({
   id: z.string(),
@@ -17,16 +19,10 @@ export type Endpoint = z.infer<typeof endpointSchema>;
 export const modelLocationSchema = z.enum(["local", "cloud"]);
 export type ModelLocation = z.infer<typeof modelLocationSchema>;
 
-export const capabilityTagSchema = z.enum([
-  "coding",
-  "reasoning",
-  "security",
-  "general",
-]);
+export const capabilityTagSchema = taskTypeSchema;
 export type CapabilityTag = z.infer<typeof capabilityTagSchema>;
 
-export const taskTypeSchema = capabilityTagSchema;
-export type TaskType = z.infer<typeof taskTypeSchema>;
+export { taskTypeSchema, type TaskType } from "./lib/task-type";
 
 export const modelOverrideSchema = z.object({
   model: z.string().trim().min(1),
@@ -338,10 +334,13 @@ export const rpcContract = defineRpcContract({
     output: fleetHistorySchema,
   },
 
+  fleet_observability_snapshot: { input: snapshotInputSchema, output: snapshotSchema },
+
   fleet_route: {
     input: z.object({
       taskType: taskTypeSchema,
       prompt: z.string().trim().min(1).max(4000),
+      label: z.string().max(120).optional(),
       localOnly: z.boolean().optional(),
       minContext: z.number().int().positive().optional(),
       preferRunning: z.boolean().optional(),
@@ -417,7 +416,7 @@ async function fetchJson(
   try {
     const response = await fetch(url, {
       ...init,
-      signal: controller.signal,
+      signal: init?.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal,
     });
 
     if (!response.ok) {
@@ -946,6 +945,13 @@ function scoreCandidate(
 
 export default async function plugin(bb: BbPluginApi) {
   bb.log.info("Ollama Fleet loaded");
+  const jobs = new JobRegistry({
+    read: () => bb.storage.kv.get(JOBS_KEY),
+    write: value => bb.storage.kv.set(JOBS_KEY, value),
+    publish: value => bb.realtime.publish(JOBS_CHANGED, value),
+  });
+  await jobs.initialize();
+  bb.onDispose(() => jobs.flush());
   const contextCache = new Map<string, number | null>();
   const lastHealthRecordedAt = new Map<string, number>();
   let telemetryWriteChain: Promise<void> = Promise.resolve();
@@ -1503,6 +1509,7 @@ export default async function plugin(bb: BbPluginApi) {
     generate = false,
     prompt = "Reply with exactly OK.",
     maxTokens = 16,
+    signal?: AbortSignal,
   ): Promise<ModelTestResult> {
     const started = performance.now();
 
@@ -1540,6 +1547,7 @@ export default async function plugin(bb: BbPluginApi) {
       const raw = await fetchJson(
         `${endpoint.baseUrl}/api/chat`,
         {
+          signal,
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1603,55 +1611,50 @@ export default async function plugin(bb: BbPluginApi) {
     prompt: string,
     constraints: Partial<RecommendationConstraints>,
     maxAttempts = 3,
+    context: { label?: string; origin?: Job["origin"]; signal?: AbortSignal } = {},
   ): Promise<RouteResult> {
-    const recommendation = await recommendModel(taskType, constraints);
-    const chain = [
-      ...(recommendation.recommended === null
-        ? []
-        : [recommendation.recommended]),
-      ...recommendation.alternatives,
-    ].slice(0, Math.max(1, Math.min(5, maxAttempts)));
+    const jobId = jobs.start(taskType, context.label, context.origin ?? null);
+    const signal = context.signal;
+    const cancel = () => jobs.finish(jobId, "cancelled");
+    signal?.addEventListener("abort", cancel, { once: true });
     const attempts: RouteResult["attempts"] = [];
-
-    for (const candidate of chain) {
-      const result = await testModel(
-        candidate.endpoint,
-        candidate.model.name,
-        true,
-        prompt,
-        256,
-      );
-      attempts.push({ candidate, result });
-
-      if (result.ok) {
-        return {
-          taskType,
-          prompt,
-          attempts,
-          succeeded: true,
-          selected: candidate,
-          response: result.response,
-          error: null,
-        };
+    const cancelled = (): RouteResult => ({ taskType, prompt, attempts, succeeded: false,
+      selected: null, response: null, error: "Cancelled" });
+    try {
+      if (signal?.aborted) { cancel(); return cancelled(); }
+      const recommendation = await recommendModel(taskType, constraints);
+      const chain = [
+        ...(recommendation.recommended === null ? [] : [recommendation.recommended]),
+        ...recommendation.alternatives,
+      ].slice(0, Math.max(1, Math.min(5, maxAttempts)));
+      for (const candidate of chain) {
+        if (signal?.aborted) { cancel(); return cancelled(); }
+        jobs.attempt(jobId, candidate.model.name, candidate.endpoint);
+        const result = await testModel(candidate.endpoint, candidate.model.name, true, prompt, 256, signal);
+        attempts.push({ candidate, result });
+        if (signal?.aborted) { cancel(); return cancelled(); }
+        if (result.ok) {
+          jobs.finish(jobId, "completed");
+          return { taskType, prompt, attempts, succeeded: true, selected: candidate,
+            response: result.response, error: null };
+        }
       }
+      if (signal?.aborted) { cancel(); return cancelled(); }
+      const error = chain.length === 0 ? "No eligible models are available"
+        : attempts[attempts.length - 1]?.result.error ?? "Every fallback attempt failed";
+      jobs.finish(jobId, "failed", error);
+      return { taskType, prompt, attempts, succeeded: false, selected: null, response: null, error };
+    } catch (cause) {
+      if (signal?.aborted) { cancel(); return cancelled(); }
+      jobs.finish(jobId, "failed", cause);
+      throw cause;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
     }
-
-    return {
-      taskType,
-      prompt,
-      attempts,
-      succeeded: false,
-      selected: null,
-      response: null,
-      error:
-        chain.length === 0
-          ? "No eligible models are available"
-          : attempts[attempts.length - 1]?.result.error ??
-            "Every fallback attempt failed",
-    };
   }
 
   bb.rpc.register(rpcContract, {
+    fleet_observability_snapshot: input => jobs.snapshot(input),
     fleet_list: async () => ({
       endpoints: await readEndpoints(),
     }),
@@ -1707,6 +1710,7 @@ export default async function plugin(bb: BbPluginApi) {
     fleet_route: ({
       taskType,
       prompt,
+      label,
       localOnly,
       minContext,
       preferRunning,
@@ -1725,6 +1729,7 @@ export default async function plugin(bb: BbPluginApi) {
           endpointId,
         },
         maxAttempts ?? 3,
+        { label },
       ),
   });
 
@@ -1737,7 +1742,7 @@ export default async function plugin(bb: BbPluginApi) {
     "  bb ollama-fleet models [endpoint-id] [--json]",
     "  bb ollama-fleet test <endpoint-id> <model> [--generate] [--prompt <text>] [--json]",
     "  bb ollama-fleet recommend <coding|reasoning|security|general> [--local-only] [--min-context <tokens>] [--prefer-running] [--prefer-reliable] [--endpoint <id>] [--json]",
-    "  bb ollama-fleet route <coding|reasoning|security|general> <prompt> [recommend options] [--max-attempts 1..5] [--json]",
+    "  bb ollama-fleet route <coding|reasoning|security|general> <prompt> [recommend options] [--max-attempts 1..5] [--label <text>] [--json]",
     "  bb ollama-fleet history [endpoint-id] [--json]",
     "  bb ollama-fleet override list [--json]",
     "  bb ollama-fleet override set <model> [--location local|cloud] [--tags <csv|none>] [--priority -100..100] [--json]",
@@ -1791,7 +1796,7 @@ export default async function plugin(bb: BbPluginApi) {
         name: "route",
         summary: "Generate with an ordered model fallback chain",
         usage:
-          "bb ollama-fleet route <coding|reasoning|security|general> <prompt> [recommend options] [--max-attempts 1..5] [--json]",
+          "bb ollama-fleet route <coding|reasoning|security|general> <prompt> [recommend options] [--max-attempts 1..5] [--label <text>] [--json]",
       },
       {
         name: "history",
@@ -2224,10 +2229,16 @@ export default async function plugin(bb: BbPluginApi) {
           let preferReliable = false;
           let endpointId: string | undefined;
           let maxAttempts = 3;
+          let label: string | undefined;
 
           for (let index = 2; index < args.length; index += 1) {
             const arg = args[index];
 
+            if (arg === "--label" && args[index + 1] !== undefined) {
+              const parsed = z.string().max(120).safeParse(args[++index]);
+              if (!parsed.success) return { exitCode: 1, stderr: usage };
+              label = parsed.data; continue;
+            }
             if (arg === "--local-only") {
               localOnly = true;
               continue;
@@ -2275,6 +2286,7 @@ export default async function plugin(bb: BbPluginApi) {
                 endpointId,
               },
               maxAttempts,
+              { label },
             );
 
             if (!result.succeeded || result.selected === null) {
@@ -2657,6 +2669,7 @@ export default async function plugin(bb: BbPluginApi) {
     parameters: z.object({
       taskType: taskTypeSchema.describe("Type of work the model will perform"),
       prompt: z.string().trim().min(1).max(4000),
+      label: z.string().max(120).optional(),
       localOnly: z.boolean().optional(),
       minContext: z.number().int().positive().optional(),
       preferRunning: z.boolean().optional(),
@@ -2667,13 +2680,14 @@ export default async function plugin(bb: BbPluginApi) {
     async execute({
       taskType,
       prompt,
+      label,
       localOnly,
       minContext,
       preferRunning,
       preferReliable,
       endpointId,
       maxAttempts,
-    }) {
+    }, ctx) {
       try {
         return JSON.stringify(
           await routeTask(
@@ -2687,6 +2701,7 @@ export default async function plugin(bb: BbPluginApi) {
               endpointId,
             },
             maxAttempts ?? 3,
+            { label, origin: { threadId: ctx.threadId, projectId: ctx.projectId }, signal: ctx.signal },
           ),
           null,
           2,

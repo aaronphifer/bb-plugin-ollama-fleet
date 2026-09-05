@@ -229,3 +229,45 @@ the whole surface with examples.
 
 Confused by the API, or need something the types don't explain? Clone the BB
 repo and read the source: <https://github.com/get-bb/bb>.
+
+## Job observability (0.6.0)
+
+Public RPC `fleet_observability_snapshot({ limit?: number, activeOnly?: boolean,
+originThreadId?: string })` returns `{ schemaVersion: 1, observedAt, truncated, jobs }`.
+The default and hard maximum are 20 rows; larger limits are rejected. Active
+rows sort first, then most recently updated. The independent wire contract is
+defined in `lib/observability.ts`. Each row contains only job identity/revision,
+state, origin, task type/label, actual model, friendly server ID/name, lifecycle
+timestamps/duration, attempt count, coarse activity, and categorical error.
+
+`fleet_route`, the CLI route command (`--label`), and `ollama_fleet_route` accept
+an optional label of at most 120 characters. Without one, labels are generic
+`Local <task type> task`; no label is derived from the prompt. Only the agent
+tool captures trusted thread/project origin. Direct RPC and CLI jobs have null
+origin. The existing route response is unchanged and still includes its answer.
+
+Jobs transition routing → running → completed/failed/cancelled. Fallback keeps
+the job ID, increments revision/attempt count, and replaces actual model/server.
+No queue state or inference internals are invented. Agent abort cancels the
+Ollama HTTP generation request and prevents further fallbacks; ongoing model
+discovery may finish before the call returns. Cancellation of the HTTP request
+does not prove remote compute stopped.
+
+A single `observability-v1` KV record keeps at most 100 terminal jobs plus 20
+active jobs, with a 240 KB byte ceiling. Oldest terminal metadata is evicted.
+All current active calls remain tracked in memory, including calls outside that
+persisted active window. Reload reconciles persisted nonterminal records to
+cancelled with an explanation that Fleet reloaded before a recorded finish;
+it makes no claim about underlying remote compute. Writes coalesce serially
+and never serialize route execution. KV and signal failures are fail-open.
+
+The tiny `fleet-jobs-changed` signal carries only jobId/revision/state. There is
+no custom cross-plugin event bus. Snapshot consumers must handle truncation.
+No prompts, answers, reasoning, endpoint URLs, or provider payloads enter this
+registry. Display fields redact URLs/common credential forms and stay bounded.
+Errors use a small categorical allowlist (always ≤360 characters), never raw
+provider messages. Caller labels and configured server/model names are public
+display metadata; callers must not intentionally put private content in them.
+
+Run `npm test`, `npm run typecheck`, and `bb plugin build`. Tests include the
+public SDK dependency scan and actual registered RPC/agent-tool lifecycle paths.
