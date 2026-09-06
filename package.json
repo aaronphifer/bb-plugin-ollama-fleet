@@ -65,5 +65,13 @@
     "ollama",
     "local-inference",
     "routing"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aaronphifer/bb-plugin-ollama-fleet.git"
+  },
+  "homepage": "https://github.com/aaronphifer/bb-plugin-ollama-fleet#readme",
+  "bugs": {
+    "url": "https://github.com/aaronphifer/bb-plugin-ollama-fleet/issues"
+  }
 }

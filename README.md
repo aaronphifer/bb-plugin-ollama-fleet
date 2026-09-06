@@ -30,10 +30,15 @@ health, configured preferences, and available metadata; they are not quality gua
 
 ## Installation
 
-First public beta: **0.6.0**. Public repository URL is pending; no remote install
-command is advertised until the release repository is chosen.
+First public beta: **0.6.0**. Install the released Git tag with BB:
 
-From a local checkout:
+```sh
+bb plugin install git:https://github.com/aaronphifer/bb-plugin-ollama-fleet.git@v0.6.0
+```
+
+BB's managed Git installer installs runtime dependencies and builds the frontend
+and server from source. Git releases intentionally omit `dist/`. A local path
+install uses your existing dependencies; prepare a checkout with:
 
 ```sh
 npm ci
@@ -50,14 +55,15 @@ are not a claim that all supported versions have been live-tested.
 Add an endpoint from the sidebar or CLI, using a friendly public display name:
 
 ```sh
-bb ollama-fleet add "Example workstation" http://192.168.1.100:11434
+bb ollama-fleet add "Example workstation" http://ollama.example:11434
 bb ollama-fleet status
 bb ollama-fleet models
 bb ollama-fleet recommend coding --local-only
 bb ollama-fleet route general "Reply with READY" --local-only --max-attempts 1
 ```
 
-Use endpoints you trust. URL-embedded credentials are rejected. Do not put
+Replace `ollama.example` with your own Ollama server hostname. Use endpoints you trust.
+URL-embedded credentials are rejected. Do not put
 secrets into names or job labels. `--local-only` excludes models classified as
 cloud-backed; classification is name-based and can be overridden, so operators
 must configure it honestly. `/api/ps` failure does not mark a healthy `/api/tags`
@@ -83,8 +89,10 @@ Public RPC methods are `fleet_list` (null input), `fleet_add` (`name`, `baseUrl`
 
 ## Agent Board Integration
 
-Agent Board >=0.6.0 is an optional companion dashboard. It uses only the public
-snapshot. Agent-tool calls can link jobs to their BB thread/project; direct
+[Agent Board >=0.6.0](https://github.com/aaronphifer/bb-plugin-agent-board)
+is an optional companion that visualizes Fleet jobs and delegated local workers.
+It uses only the public snapshot. Agent-tool calls can link jobs to their BB
+thread/project; direct
 CLI/RPC routes have null origin and appear as standalone jobs. Fleet remains
 independently installable and usable.
 
@@ -139,7 +147,7 @@ attempts and the hard maximum is five because every fallback performs inference.
 
 ```
 bb ollama-fleet recommend coding --prefer-reliable
-bb ollama-fleet history 7ce10826
+bb ollama-fleet history <endpoint-id>
 bb ollama-fleet route coding "Return a TypeScript function that adds two numbers" \
   --local-only --prefer-running --prefer-reliable --max-attempts 3
 ```

@@ -3,9 +3,10 @@
 The first public beta is 0.6.0. Security fixes will target the latest beta;
 older releases are not promised backports.
 
-Private reporting contact: **TODO before publication**. Once the public GitHub
-repository exists, enable private vulnerability reporting and link its
-Security → Report a vulnerability form here. Do not open a public issue with
+Use [Ollama Fleet on GitHub](https://github.com/aaronphifer/bb-plugin-ollama-fleet) → **Security** →
+**Report a vulnerability** for private reports. GitHub Private Vulnerability
+Reporting is planned for activation during publication; this release-preparation
+tree does not claim that it is already enabled. Do not open a public issue with
 credentials, private conversations, endpoint URLs, personal identifiers, raw
 prompts/responses, or an unredacted exploit against a live installation.
 
