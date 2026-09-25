@@ -10,6 +10,14 @@ Ollama B ─┼─> Ollama Fleet ─> route / fallback
 Ollama C ─┘          └──────> optional Agent Board observability
 ```
 
+## Install
+
+- **BB Marketplace:** [Ollama Fleet on getbb.app](https://getbb.app/marketplace/ollama-fleet)
+- **GitHub:** source, releases, and issues live in this repo
+
+If you use Fleet from the marketplace, starring this repo helps other local-LLM
+users discover the project on GitHub.
+
 ## Why Fleet
 
 Several Ollama machines mean several model inventories, manual model choices,
@@ -28,7 +36,7 @@ health, configured preferences, and available metadata; they are not quality gua
 - Sidebar dashboard, CLI, agent tools and public RPC.
 - Optional Agent Board integration; Fleet does not depend on Agent Board.
 
-## Installation
+## Install from Git
 
 First public beta: **0.6.0**. Install the released Git tag with BB:
 
@@ -88,6 +96,8 @@ Public RPC methods are `fleet_list` (null input), `fleet_add` (`name`, `baseUrl`
 `server.ts` exports the authoritative RPC contract.
 
 ## Agent Board Integration
+
+Marketplace listing: [getbb.app/marketplace/ollama-fleet](https://getbb.app/marketplace/ollama-fleet)
 
 [Agent Board >=0.6.0](https://github.com/aaronphifer/bb-plugin-agent-board)
 is an optional companion that visualizes Fleet jobs and delegated local workers.
